@@ -1,2 +1,51 @@
-# publish-desk
-发稿台 · 在一个预览页看封面、排版和文案，确认后投递到微信公众号或抖音。
+# 发稿台 Publish Desk
+
+发文章和视频时，把封面、文案和排版放到一个预览页上。你先看成品、做调整，确认后再投递。
+
+| 平台 | 当前支持 |
+| --- | --- |
+| 微信公众号 | Markdown 文章排版、封面预览、切换模板、存草稿箱 |
+| 抖音 | 视频封面与文案预览，由 Agent 调用本机抖音 CLI 投递 |
+
+后续计划接入小红书、X（推特）和哔哩哔哩。
+
+## 安装到 Codex
+
+需要 Python 3.9 或更新版本。安装后重新打开 Codex，让它识别 `publish-desk`。
+
+```bash
+mkdir -p ~/.codex/skills
+git clone https://github.com/cflwan/publish-desk.git ~/.codex/skills/publish-desk
+```
+
+可以这样用：
+
+- 「用发稿台把这篇 Markdown 做成公众号草稿，先让我看预览。」
+- 「用发稿台预览这个抖音视频和两张封面，等我确认再存草稿。」
+
+## 微信公众号
+
+预览可以直接打开。存草稿需要有 `draft/add` 接口权限的公众号，以及该账号的 AppID、AppSecret 和 IP 白名单。把账号配置放到本机 `~/.creator-pub/wechat.json`，或通过环境变量 `WECHAT_APPID`、`WECHAT_APPSECRET` 提供。
+
+```json
+{
+  "appid": "YOUR_WECHAT_APPID",
+  "appsecret": "YOUR_WECHAT_APPSECRET"
+}
+```
+
+安装 [Sweety 公众号排版 Skill](https://github.com/threerocks/sweety-skills/tree/main/skills/sweety-markdown-to-html) 到同一 Skills 目录后，「排版主题」会列出本机可用的模板。选择时即时预览，确认后沿用该主题存草稿。没有安装主题库时仍可使用默认排版。
+
+也可以在终端运行。先打开工作台，确认后再执行第二条命令。
+
+```bash
+cd ~/.codex/skills/publish-desk
+python3 scripts/workbench_server.py --platform wechat \
+  --markdown /path/to/article.md --cover-h /path/to/cover.jpg \
+  --title "文章标题" --author "作者名"
+python3 scripts/wechat_publisher.py --payload confirmed_payload.json
+```
+
+## 抖音
+
+需要本机安装并登录抖音 CLI。准备 MP4、横竖两张封面、标题和话题后，发稿台会打开预览。你确认后，Codex 按本机 CLI 支持的方式存草稿或投稿。
