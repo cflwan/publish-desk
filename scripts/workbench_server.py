@@ -7,6 +7,7 @@ Automatically adapts UI to the content medium:
 - platform='x': Short post -> Editable preview -> X web composer
 - platform='xiaohongshu': Image note -> Editable preview -> Creator Center
 - platform='bilibili': Video and cover preview -> Bilibili Creator Center
+- platform='zhihu': Markdown article -> Editable preview -> Zhihu article editor
 """
 
 import argparse
@@ -202,7 +203,8 @@ def render_wechat_theme_picker(selected_theme: str) -> str:
 
 
 def simple_md_to_wechat_html(
-    md_text: str, base_dir: str = ".", inline_preview: bool = True, *, theme_styles=None
+    md_text: str, base_dir: str = ".", inline_preview: bool = True, *, theme_styles=None,
+    keep_links=False, restrict_local_images=False,
 ) -> str:
     lines = md_text.splitlines()
     out = []
@@ -214,7 +216,7 @@ def simple_md_to_wechat_html(
         image_pattern
         + r'|\*\*(?P<strong>[^*]+)\*\*'
         + r'|`(?P<code>[^`]+)`'
-        + r'|\[(?P<link>[^\]]+)\]\([^)]+\)'
+        + r'|\[(?P<link>[^\]]+)\]\((?P<link_url>[^)]+)\)'
     )
 
     def format_inline_match(match: re.Match) -> str:
@@ -222,6 +224,15 @@ def simple_md_to_wechat_html(
             alt, src = match.group("alt"), match.group("src").strip()
             if inline_preview and not src.startswith(("http://", "https://", "data:")):
                 abs_p = os.path.join(base_dir, src)
+                if restrict_local_images:
+                    image_path = Path(abs_p).resolve()
+                    mime = mimetypes.guess_type(image_path.name)[0]
+                    if (
+                        not image_path.is_relative_to(Path(base_dir).resolve())
+                        or mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}
+                        or not image_path.is_file()
+                    ):
+                        return f'<span>{html.escape(alt or src)}（需在知乎上传）</span>'
                 uri = encode_image_to_data_uri(abs_p)
                 if uri:
                     src = uri
@@ -241,6 +252,9 @@ def simple_md_to_wechat_html(
                 f'font-size:13px;color:#c7254e;">{code}</code>'
             )
         link = html.escape(match.group("link"))
+        url = match.group("link_url").strip()
+        if keep_links and url.startswith(("http://", "https://")):
+            return f'<a href="{html.escape(url)}" target="_blank" rel="noopener noreferrer">{link}</a>'
         return f'<span style="color:#2b6cb0;text-decoration:underline;">{link}</span>'
 
     def format_inline(text: str) -> str:
@@ -338,6 +352,10 @@ def simple_md_to_wechat_html(
         + "</section>"
     )
     return apply_wechat_theme(rendered, theme_styles) if theme_styles else rendered
+
+
+def render_zhihu_article(markdown: str, base_dir: str) -> str:
+    return simple_md_to_wechat_html(markdown, base_dir=base_dir, keep_links=True, restrict_local_images=True)
 
 
 HTML_TEMPLATE = """<!DOCTYPE html>
@@ -518,6 +536,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .draft-help { color: var(--muted); line-height: 1.5; font-size: 14px; }
     .badge-xiaohongshu { background: #fff0f3; color: #a21d3d; border: 1px solid #f0b8c6; }
     .badge-bilibili { background: #edf8fc; color: #12607b; border: 1px solid #b5dce9; }
+    .badge-zhihu { background: #edf4ff; color: #174faa; border: 1px solid #b9d0f5; }
+    .zhihu-editor { min-height: 240px; }
+    #zhihuPreviewTitle { margin-top: 0; }
+    #zhihuPreview { overflow-wrap: anywhere; }
+    #zhihuPreviewBody img { height: auto; }
     .video-preview {
       display: block; width: 100%; max-height: 420px; border-radius: 8px; background: #17191f;
     }
@@ -594,6 +617,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             <div id="wechatArticleBody">__ARTICLE_HTML__</div>
           </div>
         </div>
+        <article id="zhihuPreview" class="article-preview-phone" aria-label="知乎文章预览" hidden>
+          <h2 id="zhihuPreviewTitle"></h2>
+          <div id="zhihuPreviewBody">__ZHIHU_ARTICLE_HTML__</div>
+        </article>
 
         <div id="fileMeta" class="meta-file">__FILE_META_HTML__</div>
       </div>
@@ -615,6 +642,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <p id="xDraftHelp" class="draft-help" hidden>在 X 编辑器核对文案后，点左上角的 ×，再点「保存」。配图可在 X 编辑器里添加。</p>
           <p id="noteHelp" class="draft-help" hidden>复制文案后打开创作平台，按预览顺序上传图片，粘贴标题和正文。</p>
           <p id="bilibiliHelp" class="draft-help" hidden>在 B 站投稿页上传视频和封面，填写文案，选择分区、标签和创作声明。</p>
+          <p id="zhihuHelp" class="draft-help" hidden>复制 Markdown 后粘贴到知乎正文，按编辑器提示解析。封面和本地配图可在知乎上传。</p>
+          <button type="button" class="action-btn btn-cancel" id="refreshZhihu" hidden>更新排版预览</button>
           <p id="draftStatus" class="draft-help" role="status" hidden></p>
         </div>
 
@@ -649,6 +678,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <a class="action-btn btn-submit" id="openNote" href="https://creator.xiaohongshu.com/" target="_blank" rel="noopener noreferrer" hidden>打开小红书创作平台</a>
       <button class="action-btn btn-cancel" id="copyBilibiliTags" hidden>复制标签</button>
       <a class="action-btn btn-submit" id="openBilibili" href="https://member.bilibili.com/platform/upload/video/frame" target="_blank" rel="noopener noreferrer" hidden>打开 B 站视频投稿</a>
+      <a class="action-btn btn-submit" id="openZhihu" href="https://zhuanlan.zhihu.com/write" target="_blank" rel="noopener noreferrer" hidden>打开知乎写文章</a>
     </div>
   </div>
 
@@ -656,7 +686,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     const currentPlatform = "__PLATFORM__";
     let currentMode = "__MODE__";
     const assetPaths = __ASSET_PATHS__;
-    const usesWebComposer = ["x", "xiaohongshu", "bilibili"].includes(currentPlatform);
+    const usesWebComposer = ["x", "xiaohongshu", "bilibili", "zhihu"].includes(currentPlatform);
 
     function initUI() {
       const badge = document.getElementById("platformBadge");
@@ -686,6 +716,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           badge.classList.add("badge-bilibili");
           badge.textContent = "B 站视频投稿预览";
           initBilibiliDraft();
+        } else if (currentPlatform === "zhihu") {
+          badge.classList.add("badge-zhihu");
+          badge.textContent = "知乎文章备稿";
+          initZhihuDraft();
         } else if (currentPlatform === "x") {
           badge.textContent = "X（推特）草稿";
           initXDraft();
@@ -694,14 +728,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           badge.textContent = "小红书图文备稿";
           initNoteDraft();
         }
-        if (currentPlatform !== "bilibili") {
-          document.getElementById("coverGrid").style.display = "none";
-          document.getElementById("tagsField").hidden = true;
-        }
+        if (currentPlatform !== "bilibili") document.getElementById("tagsField").hidden = true;
+        if (["x", "xiaohongshu"].includes(currentPlatform)) document.getElementById("coverGrid").style.display = "none";
       }
     }
 
-    function bindDraftCopy(button, input, label) {
+    function bindDraftCopy(button, input, label, readText = () => input.value.trim()) {
       const status = document.getElementById("draftStatus");
       button.hidden = false;
       function updateCopyButton() {
@@ -712,7 +744,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       updateCopyButton();
       button.addEventListener("click", async () => {
         try {
-          await navigator.clipboard.writeText(input.value.trim());
+          await navigator.clipboard.writeText(readText());
           status.textContent = `已复制${label}。`;
         } catch {
           input.focus();
@@ -794,13 +826,17 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       updatePreview();
     }
 
-    function initBilibiliDraft() {
+    function showSingleCover() {
       const cover = document.getElementById("coverGrid");
       cover.className = "single-cover";
       if (!assetPaths.cover_horizontal_path) cover.style.display = "none";
       document.getElementById("coverVCard").style.display = "none";
-      document.getElementById("coverHTitle").textContent = "视频封面";
       document.getElementById("coverHRatio").hidden = true;
+    }
+
+    function initBilibiliDraft() {
+      showSingleCover();
+      document.getElementById("coverHTitle").textContent = "视频封面";
       document.getElementById("titleLabel").textContent = "视频标题";
       document.getElementById("descLabel").textContent = "视频简介";
       document.getElementById("tagsLabel").textContent = "视频标签";
@@ -813,6 +849,67 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       const open = document.getElementById("openBilibili");
       open.hidden = false;
       bindComposerLink(open);
+    }
+
+    function initZhihuDraft() {
+      showSingleCover();
+      document.getElementById("coverHTitle").textContent = "文章封面";
+      document.getElementById("titleLabel").textContent = "文章标题";
+      document.getElementById("descLabel").textContent = "正文（Markdown）";
+      document.getElementById("zhihuHelp").hidden = false;
+      document.getElementById("zhihuPreview").hidden = false;
+      document.getElementById("fileMeta").hidden = !(assetPaths.markdown_path || assetPaths.cover_horizontal_path);
+      const title = document.getElementById("titleInput");
+      const body = document.getElementById("descInput");
+      const heading = document.getElementById("zhihuPreviewTitle");
+      const preview = document.getElementById("zhihuPreviewBody");
+      const refresh = document.getElementById("refreshZhihu");
+      const status = document.getElementById("draftStatus");
+      let renderedBody = body.value;
+      let refreshing = false;
+      body.classList.add("zhihu-editor");
+
+      function updateHeading() {
+        heading.textContent = title.value.trim() || "文章标题";
+      }
+      title.addEventListener("input", updateHeading);
+      updateHeading();
+      bindDraftCopy(document.getElementById("copyNoteTitle"), title, "标题");
+      const copy = document.getElementById("copyNoteBody");
+      copy.textContent = "复制 Markdown";
+      bindDraftCopy(copy, body, "Markdown", () => body.value);
+      const open = document.getElementById("openZhihu");
+      open.hidden = false;
+      bindComposerLink(open);
+
+      refresh.hidden = false;
+      refresh.disabled = true;
+      function updateRefresh() {
+        refresh.disabled = refreshing || body.value === renderedBody;
+      }
+      body.addEventListener("input", updateRefresh);
+      refresh.addEventListener("click", async () => {
+        const markdown = body.value;
+        refreshing = true;
+        updateRefresh();
+        try {
+          const response = await fetch("/preview/zhihu", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(markdown)
+          });
+          if (!response.ok) throw new Error("无法更新排版");
+          preview.innerHTML = await response.text();
+          renderedBody = markdown;
+          status.hidden = true;
+        } catch {
+          status.textContent = "排版预览暂时无法更新，仍可复制当前 Markdown。";
+          status.hidden = false;
+        } finally {
+          refreshing = false;
+          updateRefresh();
+        }
+      });
     }
 
     function selectMode(mode) {
@@ -828,13 +925,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     initUI();
 
     async function submitDecision(confirmed) {
+      const draftBody = document.getElementById("descInput").value;
       const payload = {
         confirmed: confirmed,
         platform: currentPlatform,
         mode: currentPlatform === "douyin" ? currentMode : "draft",
         title: document.getElementById("titleInput").value.trim(),
         author: document.getElementById("authorInput").value.trim(),
-        description: document.getElementById("descInput").value.trim(),
+        description: currentPlatform === "zhihu" ? draftBody : draftBody.trim(),
         tags: document.getElementById("tagsInput").value.trim(),
         ...assetPaths
       };
@@ -868,9 +966,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
 def main():
     parser = argparse.ArgumentParser(description="Medium-aware Creator Publishing Workbench")
-    parser.add_argument("--platform", choices=["douyin", "wechat", "x", "xiaohongshu", "bilibili"], default="wechat", help="目标平台")
+    parser.add_argument("--platform", choices=["douyin", "wechat", "x", "xiaohongshu", "bilibili", "zhihu"], default="wechat", help="目标平台")
     parser.add_argument("--video", default="", help="视频路径（抖音或哔哩哔哩）")
-    parser.add_argument("--markdown", default="", help="Path to Markdown article file (for WeChat)")
+    parser.add_argument("--markdown", default="", help="Markdown 文章路径（微信或知乎）")
     parser.add_argument("--wechat-theme", default="", help="Theme ID from the installed Sweety theme library")
     parser.add_argument("--cover-h", "--cover", dest="cover_h", default="", help="Horizontal/Headline cover path")
     parser.add_argument("--cover-v", default="", help="Vertical cover path (for Douyin)")
@@ -890,12 +988,19 @@ def main():
         parser.error("小红书仅支持网页备稿")
     if args.platform == "bilibili" and args.mode != "draft":
         parser.error("哔哩哔哩通过网页确认投稿，请使用默认模式")
+    if args.platform == "zhihu" and args.mode != "draft":
+        parser.error("知乎通过网页确认发布，请使用默认模式")
+    if args.platform == "zhihu" and args.cover_h:
+        cover = Path(args.cover_h).resolve()
+        if not cover.is_file() or cover.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+            parser.error("请用 --cover-h 提供 JPG 或 PNG 文章封面")
+        args.cover_h = str(cover)
     if args.image and args.platform != "xiaohongshu":
         parser.error("--image 用于小红书图文备稿")
     if args.title is None:
-        args.title = "" if args.platform in {"xiaohongshu", "bilibili"} else "分享：用 AI 搭建我的自动化创作发布流"
+        args.title = "" if args.platform in {"xiaohongshu", "bilibili", "zhihu"} else "分享：用 AI 搭建我的自动化创作发布流"
     if args.tags is None:
-        args.tags = "" if args.platform == "bilibili" else "#AI工具 #效率神器 #自媒体干货"
+        args.tags = "" if args.platform in {"bilibili", "zhihu"} else "#AI工具 #效率神器 #自媒体干货"
     if args.wechat_theme and args.platform != "wechat":
         parser.error("--wechat-theme is only available for the wechat platform")
     video_preview_html = ""
@@ -939,7 +1044,19 @@ def main():
     )
 
     article_html = '<p style="color:#888;">未传入 Markdown 文章文件（可通过 --markdown 指定）。</p>'
-    if args.markdown and os.path.exists(args.markdown):
+    zhihu_article_html = ""
+    zhihu_base_dir = "."
+    if args.platform == "zhihu":
+        try:
+            if args.markdown:
+                source = Path(args.markdown).resolve()
+                args.desc = source.read_text(encoding="utf-8-sig")
+                args.markdown = str(source)
+                zhihu_base_dir = str(source.parent)
+            zhihu_article_html = render_zhihu_article(args.desc, zhihu_base_dir)
+        except (OSError, UnicodeError) as error:
+            parser.error(f"无法读取知乎文章：{error}")
+    elif args.markdown and os.path.exists(args.markdown):
         with open(args.markdown, "r", encoding="utf-8") as f:
             md_raw = f.read()
         article_html = simple_md_to_wechat_html(
@@ -967,12 +1084,19 @@ def main():
         file_fields = (("视频文件", args.video),)
         if args.cover_h:
             file_fields += (("视频封面", args.cover_h),)
+    elif args.platform == "zhihu":
+        file_fields = tuple(
+            (label, path)
+            for label, path in (("Markdown 文章", args.markdown), ("文章封面", args.cover_h))
+            if path
+        )
     else:
         file_fields = ()
     values = {
         "__COVER_H_HTML__": cover_h_html,
         "__COVER_V_HTML__": cover_v_html,
         "__ARTICLE_HTML__": article_html,
+        "__ZHIHU_ARTICLE_HTML__": zhihu_article_html,
         "__NOTE_IMAGES_HTML__": note_images,
         "__VIDEO_PREVIEW_HTML__": video_preview_html,
         "__WECHAT_THEME_PICKER__": theme_picker,
@@ -983,7 +1107,7 @@ def main():
         "__ASSET_PATHS__": json.dumps(asset_paths).replace("<", "\\u003c"),
         "__TITLE__": html.escape(args.title),
         "__AUTHOR__": html.escape(args.author),
-        "__DESC__": html.escape(args.desc),
+        "__DESC__": ("\n" if args.platform == "zhihu" else "") + html.escape(args.desc),
         "__TAGS__": html.escape(args.tags),
         "__PLATFORM__": args.platform,
         "__MODE__": args.mode,
@@ -1011,6 +1135,31 @@ def main():
                 self.send_error(404)
 
         def do_POST(self):
+            if self.path == "/preview/zhihu" and args.platform == "zhihu":
+                if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
+                    self.send_error(403)
+                    return
+                if self.headers.get_content_type() != "application/json":
+                    self.send_error(415)
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if length < 0 or length > 2 * 1024 * 1024:
+                        self.send_error(413)
+                        return
+                    markdown = json.loads(self.rfile.read(length))
+                    if not isinstance(markdown, str):
+                        self.send_error(400)
+                        return
+                    article = render_zhihu_article(markdown, zhihu_base_dir)
+                except (OSError, ValueError):
+                    self.send_error(400)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(article.encode("utf-8"))
+                return
             if self.path == "/submit":
                 length = int(self.headers.get("Content-Length", 0))
                 body = self.rfile.read(length).decode("utf-8")

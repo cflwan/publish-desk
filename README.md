@@ -9,6 +9,7 @@
 | X（推特） | 短帖预览、预填网页编辑器、手动存草稿 |
 | 小红书 | 图文备稿、首图和配图预览、复制文案后到官网操作 |
 | 哔哩哔哩 | 播放视频、预览封面、编辑文案后打开官方投稿页 |
+| 知乎 | Markdown 文章备稿、可编辑排版预览、打开知乎写文章 |
 
 ## 安装到 Codex
 
@@ -26,6 +27,7 @@ git clone https://github.com/cflwan/publish-desk.git ~/.codex/skills/publish-des
 - 「用发稿台把这个 GitHub 项目写成一条推文，给我预览后存到 X 草稿箱。」
 - 「用发稿台把这篇文章改成小红书图文笔记，先看文案和配图。」
 - 「用发稿台准备这条 B 站视频，先让我看成片和封面。」
+- 「用发稿台把这篇博客做成知乎文章，先看排版。」
 
 ## 微信公众号
 
@@ -90,3 +92,16 @@ python3 scripts/workbench_server.py --platform bilibili \
 ```
 
 封面可选。核对后点「打开 B 站视频投稿」，在创作中心上传原视频和封面、填写分区和创作声明，再确认投稿。网页流程无需开放平台 API 密钥。[B 站视频投稿页](https://member.bilibili.com/platform/upload/video/frame)
+
+## 知乎
+
+导入 Markdown，在工作台修改标题或正文，点击「更新排版预览」核对标题、列表、链接和代码块等基础格式。
+
+```bash
+cd ~/.codex/skills/publish-desk
+python3 scripts/workbench_server.py --platform zhihu \
+  --markdown /path/to/article.md --title "文章标题" \
+  --cover-h /path/to/cover.jpg
+```
+
+封面可选。复制标题和 Markdown 后，在「打开知乎写文章」里粘贴，按编辑器提示解析 Markdown，再上传封面及本地配图。草稿保存或发布在知乎完成。[知乎创作者指南](https://event.zhihu.com/tech-creator-guide/)
