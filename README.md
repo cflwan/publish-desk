@@ -8,8 +8,7 @@
 | 抖音 | 视频封面与文案预览，由 Agent 调用本机抖音 CLI 投递 |
 | X（推特） | 短帖预览、预填网页编辑器、手动存草稿 |
 | 小红书 | 图文备稿、首图和配图预览、复制文案后到官网操作 |
-
-后续计划接入哔哩哔哩。
+| 哔哩哔哩 | 播放视频、预览封面、编辑文案后打开官方投稿页 |
 
 ## 安装到 Codex
 
@@ -26,6 +25,7 @@ git clone https://github.com/cflwan/publish-desk.git ~/.codex/skills/publish-des
 - 「用发稿台预览这个抖音视频和两张封面，等我确认再存草稿。」
 - 「用发稿台把这个 GitHub 项目写成一条推文，给我预览后存到 X 草稿箱。」
 - 「用发稿台把这篇文章改成小红书图文笔记，先看文案和配图。」
+- 「用发稿台准备这条 B 站视频，先让我看成片和封面。」
 
 ## 微信公众号
 
@@ -77,3 +77,16 @@ python3 scripts/workbench_server.py --platform xiaohongshu \
 ```
 
 每张图传一个 `--image`。预览支持 JPG、PNG、WebP 和 GIF，上传时以小红书网页提示为准。[小红书创作平台](https://creator.xiaohongshu.com/)
+
+## 哔哩哔哩
+
+工作台可播放本地 MP4，预览 JPG 或 PNG 封面，编辑并复制标题、简介和标签。
+
+```bash
+cd ~/.codex/skills/publish-desk
+python3 scripts/workbench_server.py --platform bilibili \
+  --video /path/to/video.mp4 --cover-h /path/to/cover.jpg \
+  --title "视频标题" --desc "视频简介" --tags "视频标签"
+```
+
+封面可选。核对后点「打开 B 站视频投稿」，在创作中心上传原视频和封面、填写分区和创作声明，再确认投稿。网页流程无需开放平台 API 密钥。[B 站视频投稿页](https://member.bilibili.com/platform/upload/video/frame)

@@ -6,6 +6,7 @@ Automatically adapts UI to the content medium:
 - platform='douyin': MP4 Video -> Dual horizontal + vertical cover preview -> Douyin CLI
 - platform='x': Short post -> Editable preview -> X web composer
 - platform='xiaohongshu': Image note -> Editable preview -> Creator Center
+- platform='bilibili': Video and cover preview -> Bilibili Creator Center
 """
 
 import argparse
@@ -15,13 +16,76 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import threading
 import webbrowser
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
 
 WECHAT_THEME_DIR = Path(__file__).resolve().parents[2] / "sweety-markdown-to-html" / "themes"
+
+
+def video_byte_range(header: str, size: int) -> tuple:
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", header)
+    if not match or not any(match.groups()):
+        raise ValueError("Invalid byte range")
+    first, last = match.groups()
+    if first:
+        start = int(first)
+        end = min(int(last), size - 1) if last else size - 1
+    else:
+        start = max(size - int(last), 0)
+        end = size - 1
+    if start > end:
+        raise ValueError("Unsatisfiable byte range")
+    return start, end
+
+
+def serve_preview_video(request: BaseHTTPRequestHandler, path: Path) -> None:
+    try:
+        source = path.open("rb")
+    except OSError:
+        request.send_error(404, "Video is unavailable")
+        return
+
+    with source:
+        size = os.fstat(source.fileno()).st_size
+        header = request.headers.get("Range")
+        start, end = 0, size - 1
+        if header is not None:
+            try:
+                start, end = video_byte_range(header, size)
+            except ValueError:
+                request.send_response(416)
+                request.send_header("Content-Range", f"bytes */{size}")
+                request.send_header("Content-Length", "0")
+                request.end_headers()
+                return
+
+        length = end - start + 1
+        request.send_response(206 if header is not None else 200)
+        request.send_header("Content-Type", "video/mp4")
+        request.send_header("Content-Length", str(length))
+        request.send_header("Accept-Ranges", "bytes")
+        request.send_header("Cache-Control", "no-store")
+        request.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        if header is not None:
+            request.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        request.end_headers()
+        if request.command == "HEAD":
+            return
+
+        source.seek(start)
+        try:
+            while length > 0:
+                chunk = source.read(min(length, 256 * 1024))
+                if not chunk:
+                    break
+                request.wfile.write(chunk)
+                length -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 def encode_image_to_data_uri(path: str) -> str:
@@ -453,6 +517,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .draft-preview { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
     .draft-help { color: var(--muted); line-height: 1.5; font-size: 14px; }
     .badge-xiaohongshu { background: #fff0f3; color: #a21d3d; border: 1px solid #f0b8c6; }
+    .badge-bilibili { background: #edf8fc; color: #12607b; border: 1px solid #b5dce9; }
+    .video-preview {
+      display: block; width: 100%; max-height: 420px; border-radius: 8px; background: #17191f;
+    }
     .note-preview h2 { margin: 0 0 8px; font-size: 19px; overflow-wrap: anywhere; }
     .note-gallery {
       display: grid;
@@ -493,6 +561,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
     <div class="grid" id="mainGrid">
       <div class="left-panel">
+        __VIDEO_PREVIEW_HTML__
         <p id="xDraftPreview" class="draft-preview" aria-label="推文预览" hidden></p>
         <section id="notePreview" class="note-preview" aria-label="小红书笔记预览" hidden>
           <div class="note-gallery" aria-label="配图顺序">__NOTE_IMAGES_HTML__</div>
@@ -545,11 +614,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           <textarea id="descInput">__DESC__</textarea>
           <p id="xDraftHelp" class="draft-help" hidden>在 X 编辑器核对文案后，点左上角的 ×，再点「保存」。配图可在 X 编辑器里添加。</p>
           <p id="noteHelp" class="draft-help" hidden>复制文案后打开创作平台，按预览顺序上传图片，粘贴标题和正文。</p>
+          <p id="bilibiliHelp" class="draft-help" hidden>在 B 站投稿页上传视频和封面，填写文案，选择分区、标签和创作声明。</p>
           <p id="draftStatus" class="draft-help" role="status" hidden></p>
         </div>
 
         <div class="field" id="tagsField">
-          <label>抖音话题标签（空格分隔）</label>
+          <label id="tagsLabel" for="tagsInput">抖音话题标签（空格分隔）</label>
           <input type="text" id="tagsInput" value="__TAGS__" />
         </div>
 
@@ -577,6 +647,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <button class="action-btn btn-cancel" id="copyNoteTitle" hidden>复制标题</button>
       <button class="action-btn btn-cancel" id="copyNoteBody" hidden>复制正文</button>
       <a class="action-btn btn-submit" id="openNote" href="https://creator.xiaohongshu.com/" target="_blank" rel="noopener noreferrer" hidden>打开小红书创作平台</a>
+      <button class="action-btn btn-cancel" id="copyBilibiliTags" hidden>复制标签</button>
+      <a class="action-btn btn-submit" id="openBilibili" href="https://member.bilibili.com/platform/upload/video/frame" target="_blank" rel="noopener noreferrer" hidden>打开 B 站视频投稿</a>
     </div>
   </div>
 
@@ -584,7 +656,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     const currentPlatform = "__PLATFORM__";
     let currentMode = "__MODE__";
     const assetPaths = __ASSET_PATHS__;
-    const usesWebComposer = currentPlatform === "x" || currentPlatform === "xiaohongshu";
+    const usesWebComposer = ["x", "xiaohongshu", "bilibili"].includes(currentPlatform);
 
     function initUI() {
       const badge = document.getElementById("platformBadge");
@@ -607,11 +679,14 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         document.getElementById("descLabel").textContent = "视频描述正文";
         selectMode(currentMode);
       } else {
-        for (const id of ["authorField", "tagsField", "douyinModeField", "submitBtn"]) {
+        for (const id of ["authorField", "douyinModeField", "submitBtn"]) {
           document.getElementById(id).hidden = true;
         }
-        document.getElementById("coverGrid").style.display = "none";
-        if (currentPlatform === "x") {
+        if (currentPlatform === "bilibili") {
+          badge.classList.add("badge-bilibili");
+          badge.textContent = "B 站视频投稿预览";
+          initBilibiliDraft();
+        } else if (currentPlatform === "x") {
           badge.textContent = "X（推特）草稿";
           initXDraft();
         } else {
@@ -619,12 +694,22 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           badge.textContent = "小红书图文备稿";
           initNoteDraft();
         }
+        if (currentPlatform !== "bilibili") {
+          document.getElementById("coverGrid").style.display = "none";
+          document.getElementById("tagsField").hidden = true;
+        }
       }
     }
 
     function bindDraftCopy(button, input, label) {
       const status = document.getElementById("draftStatus");
       button.hidden = false;
+      function updateCopyButton() {
+        button.disabled = !input.value.trim();
+        status.hidden = true;
+      }
+      input.addEventListener("input", updateCopyButton);
+      updateCopyButton();
       button.addEventListener("click", async () => {
         try {
           await navigator.clipboard.writeText(input.value.trim());
@@ -670,8 +755,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         const text = input.value.trim();
         preview.textContent = text || "输入文案后，这里会显示预览。";
         open.hidden = !text;
-        copy.disabled = !text;
-        document.getElementById("draftStatus").hidden = true;
         const url = new URL("https://x.com/intent/tweet");
         url.searchParams.set("text", text);
         open.href = url.href;
@@ -701,9 +784,6 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         const text = body.value.trim();
         document.getElementById("notePreviewTitle").textContent = headline || "笔记标题";
         document.getElementById("notePreviewBody").textContent = text || "输入正文后，这里会显示预览。";
-        copyTitle.disabled = !headline;
-        copyBody.disabled = !text;
-        document.getElementById("draftStatus").hidden = true;
       }
 
       title.addEventListener("input", updatePreview);
@@ -712,6 +792,27 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       bindDraftCopy(copyBody, body, "正文");
       bindComposerLink(open);
       updatePreview();
+    }
+
+    function initBilibiliDraft() {
+      const cover = document.getElementById("coverGrid");
+      cover.className = "single-cover";
+      if (!assetPaths.cover_horizontal_path) cover.style.display = "none";
+      document.getElementById("coverVCard").style.display = "none";
+      document.getElementById("coverHTitle").textContent = "视频封面";
+      document.getElementById("coverHRatio").hidden = true;
+      document.getElementById("titleLabel").textContent = "视频标题";
+      document.getElementById("descLabel").textContent = "视频简介";
+      document.getElementById("tagsLabel").textContent = "视频标签";
+      document.getElementById("bilibiliHelp").hidden = false;
+      bindDraftCopy(document.getElementById("copyNoteTitle"), document.getElementById("titleInput"), "标题");
+      const copyDesc = document.getElementById("copyNoteBody");
+      copyDesc.textContent = "复制简介";
+      bindDraftCopy(copyDesc, document.getElementById("descInput"), "简介");
+      bindDraftCopy(document.getElementById("copyBilibiliTags"), document.getElementById("tagsInput"), "标签");
+      const open = document.getElementById("openBilibili");
+      open.hidden = false;
+      bindComposerLink(open);
     }
 
     function selectMode(mode) {
@@ -767,8 +868,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
 def main():
     parser = argparse.ArgumentParser(description="Medium-aware Creator Publishing Workbench")
-    parser.add_argument("--platform", choices=["douyin", "wechat", "x", "xiaohongshu"], default="wechat", help="目标平台")
-    parser.add_argument("--video", default="", help="Path to video file (for Douyin)")
+    parser.add_argument("--platform", choices=["douyin", "wechat", "x", "xiaohongshu", "bilibili"], default="wechat", help="目标平台")
+    parser.add_argument("--video", default="", help="视频路径（抖音或哔哩哔哩）")
     parser.add_argument("--markdown", default="", help="Path to Markdown article file (for WeChat)")
     parser.add_argument("--wechat-theme", default="", help="Theme ID from the installed Sweety theme library")
     parser.add_argument("--cover-h", "--cover", dest="cover_h", default="", help="Horizontal/Headline cover path")
@@ -777,7 +878,7 @@ def main():
     parser.add_argument("--title", help="标题")
     parser.add_argument("--author", default="", help="公众号作者名")
     parser.add_argument("--desc", default="", help="描述、摘要或社交帖正文")
-    parser.add_argument("--tags", default="#AI工具 #效率神器 #自媒体干货", help="Douyin hashtags")
+    parser.add_argument("--tags", help="视频标签")
     parser.add_argument("--mode", choices=["draft", "publish"], default="draft", help="Default mode")
     parser.add_argument("--output", default="confirmed_payload.json", help="Output JSON path")
     parser.add_argument("--port", type=int, default=0, help="Port to bind")
@@ -787,13 +888,35 @@ def main():
         parser.error("X 仅支持草稿模式")
     if args.platform == "xiaohongshu" and args.mode != "draft":
         parser.error("小红书仅支持网页备稿")
+    if args.platform == "bilibili" and args.mode != "draft":
+        parser.error("哔哩哔哩通过网页确认投稿，请使用默认模式")
     if args.image and args.platform != "xiaohongshu":
         parser.error("--image 用于小红书图文备稿")
     if args.title is None:
-        args.title = "" if args.platform == "xiaohongshu" else "分享：用 AI 搭建我的自动化创作发布流"
+        args.title = "" if args.platform in {"xiaohongshu", "bilibili"} else "分享：用 AI 搭建我的自动化创作发布流"
+    if args.tags is None:
+        args.tags = "" if args.platform == "bilibili" else "#AI工具 #效率神器 #自媒体干货"
     if args.wechat_theme and args.platform != "wechat":
         parser.error("--wechat-theme is only available for the wechat platform")
+    video_preview_html = ""
+    video_path = None
+    video_url_path = ""
     try:
+        if args.platform == "bilibili":
+            video_path = Path(args.video).resolve()
+            if video_path.suffix.lower() != ".mp4" or not video_path.is_file() or not video_path.stat().st_size:
+                raise ValueError("请用 --video 提供可预览的 MP4 视频")
+            args.video = str(video_path)
+            if args.cover_h:
+                cover = Path(args.cover_h)
+                if not cover.is_file() or cover.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+                    raise ValueError("请用 --cover-h 提供 JPG 或 PNG 封面")
+                args.cover_h = os.path.abspath(args.cover_h)
+            video_url_path = f"/preview-video/{secrets.token_urlsafe(16)}"
+            video_preview_html = (
+                f'<video class="video-preview" aria-label="视频预览" src="{video_url_path}" '
+                'controls playsinline preload="metadata"></video>'
+            )
         if args.wechat_theme:
             load_wechat_theme(args.wechat_theme)
         theme_picker = render_wechat_theme_picker(args.wechat_theme) if args.platform == "wechat" else ""
@@ -840,6 +963,10 @@ def main():
             (f"第 {index} 张", path)
             for index, path in enumerate(asset_paths["image_paths"], start=1)
         )
+    elif args.platform == "bilibili":
+        file_fields = (("视频文件", args.video),)
+        if args.cover_h:
+            file_fields += (("视频封面", args.cover_h),)
     else:
         file_fields = ()
     values = {
@@ -847,6 +974,7 @@ def main():
         "__COVER_V_HTML__": cover_v_html,
         "__ARTICLE_HTML__": article_html,
         "__NOTE_IMAGES_HTML__": note_images,
+        "__VIDEO_PREVIEW_HTML__": video_preview_html,
         "__WECHAT_THEME_PICKER__": theme_picker,
         "__FILE_META_HTML__": "<br/>".join(
             f"<strong>{label}：</strong>{html.escape(path or '未指定')}"
@@ -864,24 +992,41 @@ def main():
 
     result_holder = {}
     done_event = threading.Event()
+    decision_lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if video_path is not None and self.path == video_url_path:
+                serve_preview_video(self, video_path)
+                return
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(rendered_html.encode("utf-8"))
 
+        def do_HEAD(self):
+            if video_path is not None and self.path == video_url_path:
+                serve_preview_video(self, video_path)
+            else:
+                self.send_error(404)
+
         def do_POST(self):
             if self.path == "/submit":
                 length = int(self.headers.get("Content-Length", 0))
                 body = self.rfile.read(length).decode("utf-8")
-                result_holder["payload"] = json.loads(body)
+                decision = json.loads(body)
+                with decision_lock:
+                    if "payload" in result_holder:
+                        self.send_error(409, "Decision already recorded")
+                        return
+                    result_holder["payload"] = decision
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b'{"ok": true}')
-                done_event.set()
+                try:
+                    self.wfile.write(b'{"ok": true}')
+                finally:
+                    done_event.set()
             else:
                 self.send_response(404)
                 self.end_headers()
@@ -889,7 +1034,8 @@ def main():
         def log_message(self, format, *args):
             pass
 
-    server = HTTPServer(("127.0.0.1", args.port), Handler)
+    server_class = ThreadingHTTPServer if video_path is not None else HTTPServer
+    server = server_class(("127.0.0.1", args.port), Handler)
     actual_port = server.server_address[1]
     url = f"http://127.0.0.1:{actual_port}/"
 
