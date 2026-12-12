@@ -4,6 +4,7 @@ Unified zero-dependency local graphical preview & confirmation workbench.
 Automatically adapts UI to the content medium:
 - platform='wechat': Markdown Article -> WeChat mobile preview + 2.35:1 headline cover -> WeChat Draft Box
 - platform='douyin': MP4 Video -> Dual horizontal + vertical cover preview -> Douyin CLI
+- platform='x': Short post -> Editable preview -> X web composer
 """
 
 import argparse
@@ -417,8 +418,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       display: flex;
       justify-content: flex-end;
       gap: 12px;
+      flex-wrap: wrap;
     }
-    button.action-btn {
+    .action-btn {
       padding: 10px 20px;
       border-radius: 8px;
       font-size: 14px;
@@ -428,6 +430,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     }
     .btn-cancel { background: #eceae4; color: var(--text); }
     .btn-submit { background: var(--accent); color: #fff; }
+    .actions a { text-decoration: none; }
+    .x-draft-preview { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+    .x-draft-help { color: var(--muted); line-height: 1.5; font-size: 14px; }
     .status-banner {
       display: none;
       padding: 24px;
@@ -451,6 +456,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
     <div class="grid" id="mainGrid">
       <div class="left-panel">
+        <p id="xDraftPreview" class="x-draft-preview" aria-label="推文预览" hidden></p>
         <div id="coverGrid" class="dual-covers">
           <div class="cover-card">
             <div class="cover-card-header">
@@ -478,11 +484,11 @@ HTML_TEMPLATE = """<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="meta-file">__FILE_META_HTML__</div>
+        <div id="fileMeta" class="meta-file">__FILE_META_HTML__</div>
       </div>
 
       <div>
-        <div class="field">
+        <div class="field" id="titleField">
           <label>标题（建议带“分享”前缀）</label>
           <input type="text" id="titleInput" value="__TITLE__" oninput="document.getElementById('previewArticleTitle').textContent=this.value" />
         </div>
@@ -493,8 +499,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         </div>
 
         <div class="field">
-          <label id="descLabel">描述 / 摘要</label>
+          <label id="descLabel" for="descInput">描述 / 摘要</label>
           <textarea id="descInput">__DESC__</textarea>
+          <p id="xDraftHelp" class="x-draft-help" hidden>在 X 编辑器核对文案后，点左上角的 ×，再点「保存」。配图可在 X 编辑器里添加。</p>
+          <p id="xDraftStatus" class="x-draft-help" role="status" hidden></p>
         </div>
 
         <div class="field" id="tagsField">
@@ -519,8 +527,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     </div>
 
     <div class="actions" id="actionBar">
-      <button class="action-btn btn-cancel" onclick="submitDecision(false)">取消</button>
+      <button class="action-btn btn-cancel" id="cancelBtn" onclick="submitDecision(false)">取消</button>
       <button class="action-btn btn-submit" id="submitBtn" onclick="submitDecision(true)">确认并执行</button>
+      <button class="action-btn btn-cancel" id="copyXDraft" hidden>复制文案</button>
+      <a class="action-btn btn-submit" id="openXDraft" target="_blank" rel="noopener noreferrer" hidden>带文案打开 X</a>
     </div>
   </div>
 
@@ -543,13 +553,61 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         document.getElementById("douyinModeField").style.display = "none";
         document.getElementById("descLabel").textContent = "文章摘要（选填，留空自动提取正文前54字）";
         document.getElementById("submitBtn").textContent = "预览满意，推送到微信公众号草稿箱";
-      } else {
+      } else if (currentPlatform === "douyin") {
         badge.className = "mode-badge badge-douyin";
         badge.textContent = "🎵 抖音视频 ➔ 双封面发布台";
         document.getElementById("authorField").style.display = "none";
         document.getElementById("descLabel").textContent = "视频描述正文";
         selectMode(currentMode);
+      } else {
+        badge.className = "mode-badge";
+        badge.textContent = "X（推特）草稿";
+        initXDraft();
       }
+    }
+
+    function initXDraft() {
+      const input = document.getElementById("descInput");
+      const preview = document.getElementById("xDraftPreview");
+      const open = document.getElementById("openXDraft");
+      const copy = document.getElementById("copyXDraft");
+      const status = document.getElementById("xDraftStatus");
+      for (const id of ["titleField", "authorField", "tagsField", "douyinModeField", "coverGrid", "fileMeta", "submitBtn"]) {
+        document.getElementById(id).hidden = true;
+      }
+      document.getElementById("coverGrid").style.display = "none";
+      document.getElementById("descLabel").textContent = "推文正文";
+      document.getElementById("xDraftHelp").hidden = false;
+      preview.hidden = false;
+      copy.hidden = false;
+
+      function updatePreview() {
+        const text = input.value.trim();
+        preview.textContent = text || "输入文案后，这里会显示预览。";
+        open.hidden = !text;
+        copy.disabled = !text;
+        status.hidden = true;
+        const url = new URL("https://x.com/intent/tweet");
+        url.searchParams.set("text", text);
+        open.href = url.href;
+      }
+
+      input.addEventListener("input", updatePreview);
+      copy.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(input.value.trim());
+          status.textContent = "已复制文案。";
+        } catch {
+          input.focus();
+          input.select();
+          status.textContent = "已选中文案，请使用浏览器的复制快捷键。";
+        }
+        status.hidden = false;
+      });
+      open.addEventListener("click", () => {
+        if (!document.getElementById("cancelBtn").hidden) submitDecision(true);
+      });
+      updatePreview();
     }
 
     function selectMode(mode) {
@@ -568,7 +626,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       const payload = {
         confirmed: confirmed,
         platform: currentPlatform,
-        mode: currentPlatform === "wechat" ? "draft" : currentMode,
+        mode: currentPlatform === "douyin" ? currentMode : "draft",
         title: document.getElementById("titleInput").value.trim(),
         author: document.getElementById("authorInput").value.trim(),
         description: document.getElementById("descInput").value.trim(),
@@ -577,11 +635,15 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       };
       const theme = document.getElementById("wechatTheme");
       if (theme?.value) payload.wechat_theme = theme.value;
-      await fetch("/submit", {
+      const response = await fetch("/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
+      if (currentPlatform === "x" && confirmed && response.ok) {
+        document.getElementById("cancelBtn").hidden = true;
+        return;
+      }
       document.getElementById("mainGrid").style.display = "none";
       document.getElementById("actionBar").style.display = "none";
       const banner = document.getElementById("statusBanner");
@@ -600,7 +662,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
 def main():
     parser = argparse.ArgumentParser(description="Medium-aware Creator Publishing Workbench")
-    parser.add_argument("--platform", choices=["douyin", "wechat"], default="wechat", help="Target platform (wechat for articles, douyin for videos)")
+    parser.add_argument("--platform", choices=["douyin", "wechat", "x"], default="wechat", help="目标平台（x 使用网页草稿）")
     parser.add_argument("--video", default="", help="Path to video file (for Douyin)")
     parser.add_argument("--markdown", default="", help="Path to Markdown article file (for WeChat)")
     parser.add_argument("--wechat-theme", default="", help="Theme ID from the installed Sweety theme library")
@@ -608,13 +670,15 @@ def main():
     parser.add_argument("--cover-v", default="", help="Vertical cover path (for Douyin)")
     parser.add_argument("--title", default="分享：用 AI 搭建我的自动化创作发布流", help="Title")
     parser.add_argument("--author", default="", help="公众号作者名")
-    parser.add_argument("--desc", default="", help="Description or digest")
+    parser.add_argument("--desc", default="", help="描述、摘要或 X 推文正文")
     parser.add_argument("--tags", default="#AI工具 #效率神器 #自媒体干货", help="Douyin hashtags")
     parser.add_argument("--mode", choices=["draft", "publish"], default="draft", help="Default mode")
     parser.add_argument("--output", default="confirmed_payload.json", help="Output JSON path")
     parser.add_argument("--port", type=int, default=0, help="Port to bind")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
     args = parser.parse_args()
+    if args.platform == "x" and args.mode != "draft":
+        parser.error("X 仅支持草稿模式")
     if args.wechat_theme and args.platform != "wechat":
         parser.error("--wechat-theme is only available for the wechat platform")
     try:
@@ -655,8 +719,10 @@ def main():
     }
     if args.platform == "wechat":
         file_fields = (("Markdown 文章", args.markdown), ("头条封面图", args.cover_h))
-    else:
+    elif args.platform == "douyin":
         file_fields = (("视频文件", args.video), ("横屏封面", args.cover_h), ("竖屏封面", args.cover_v))
+    else:
+        file_fields = ()
     values = {
         "__COVER_H_HTML__": cover_h_html,
         "__COVER_V_HTML__": cover_v_html,
