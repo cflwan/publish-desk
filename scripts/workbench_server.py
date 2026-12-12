@@ -5,6 +5,7 @@ Automatically adapts UI to the content medium:
 - platform='wechat': Markdown Article -> WeChat mobile preview + 2.35:1 headline cover -> WeChat Draft Box
 - platform='douyin': MP4 Video -> Dual horizontal + vertical cover preview -> Douyin CLI
 - platform='x': Short post -> Editable preview -> X web composer
+- platform='xiaohongshu': Image note -> Editable preview -> Creator Center
 """
 
 import argparse
@@ -32,6 +33,24 @@ def encode_image_to_data_uri(path: str) -> str:
     with open(path, "rb") as f:
         b64 = base64.b64encode(f.read()).decode("ascii")
     return f"data:{mime};base64,{b64}"
+
+
+def render_note_images(image_paths: list) -> str:
+    cards = []
+    for index, path in enumerate(image_paths, start=1):
+        mime = mimetypes.guess_type(path)[0]
+        if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+            raise ValueError(f"预览支持 JPG、PNG、WebP 和 GIF：{path}")
+        if not Path(path).is_file():
+            raise ValueError(f"找不到图片：{path}")
+        uri = encode_image_to_data_uri(path)
+        filename = html.escape(Path(path).name)
+        caption = "首图" if index == 1 else f"第 {index} 张"
+        cards.append(
+            f'<figure><img src="{uri}" alt="{caption}，{filename}">'
+            f'<figcaption>{caption} · {filename}</figcaption></figure>'
+        )
+    return "\n".join(cards)
 
 
 def load_wechat_theme(theme_id: str) -> dict:
@@ -431,8 +450,26 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     .btn-cancel { background: #eceae4; color: var(--text); }
     .btn-submit { background: var(--accent); color: #fff; }
     .actions a { text-decoration: none; }
-    .x-draft-preview { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
-    .x-draft-help { color: var(--muted); line-height: 1.5; font-size: 14px; }
+    .draft-preview { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+    .draft-help { color: var(--muted); line-height: 1.5; font-size: 14px; }
+    .badge-xiaohongshu { background: #fff0f3; color: #a21d3d; border: 1px solid #f0b8c6; }
+    .note-preview h2 { margin: 0 0 8px; font-size: 19px; overflow-wrap: anywhere; }
+    .note-gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .note-gallery figure { min-width: 0; margin: 0; }
+    .note-gallery img {
+      display: block;
+      width: 100%;
+      aspect-ratio: 3 / 4;
+      object-fit: contain;
+      background: #f1ede6;
+      border-radius: 8px;
+    }
+    .note-gallery figcaption { margin-top: 5px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
     .status-banner {
       display: none;
       padding: 24px;
@@ -456,7 +493,12 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
     <div class="grid" id="mainGrid">
       <div class="left-panel">
-        <p id="xDraftPreview" class="x-draft-preview" aria-label="推文预览" hidden></p>
+        <p id="xDraftPreview" class="draft-preview" aria-label="推文预览" hidden></p>
+        <section id="notePreview" class="note-preview" aria-label="小红书笔记预览" hidden>
+          <div class="note-gallery" aria-label="配图顺序">__NOTE_IMAGES_HTML__</div>
+          <h2 id="notePreviewTitle"></h2>
+          <p class="draft-preview" id="notePreviewBody"></p>
+        </section>
         <div id="coverGrid" class="dual-covers">
           <div class="cover-card">
             <div class="cover-card-header">
@@ -489,7 +531,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
       <div>
         <div class="field" id="titleField">
-          <label>标题（建议带“分享”前缀）</label>
+          <label id="titleLabel" for="titleInput">标题（建议带“分享”前缀）</label>
           <input type="text" id="titleInput" value="__TITLE__" oninput="document.getElementById('previewArticleTitle').textContent=this.value" />
         </div>
 
@@ -501,8 +543,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         <div class="field">
           <label id="descLabel" for="descInput">描述 / 摘要</label>
           <textarea id="descInput">__DESC__</textarea>
-          <p id="xDraftHelp" class="x-draft-help" hidden>在 X 编辑器核对文案后，点左上角的 ×，再点「保存」。配图可在 X 编辑器里添加。</p>
-          <p id="xDraftStatus" class="x-draft-help" role="status" hidden></p>
+          <p id="xDraftHelp" class="draft-help" hidden>在 X 编辑器核对文案后，点左上角的 ×，再点「保存」。配图可在 X 编辑器里添加。</p>
+          <p id="noteHelp" class="draft-help" hidden>复制文案后打开创作平台，按预览顺序上传图片，粘贴标题和正文。</p>
+          <p id="draftStatus" class="draft-help" role="status" hidden></p>
         </div>
 
         <div class="field" id="tagsField">
@@ -531,6 +574,9 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <button class="action-btn btn-submit" id="submitBtn" onclick="submitDecision(true)">确认并执行</button>
       <button class="action-btn btn-cancel" id="copyXDraft" hidden>复制文案</button>
       <a class="action-btn btn-submit" id="openXDraft" target="_blank" rel="noopener noreferrer" hidden>带文案打开 X</a>
+      <button class="action-btn btn-cancel" id="copyNoteTitle" hidden>复制标题</button>
+      <button class="action-btn btn-cancel" id="copyNoteBody" hidden>复制正文</button>
+      <a class="action-btn btn-submit" id="openNote" href="https://creator.xiaohongshu.com/" target="_blank" rel="noopener noreferrer" hidden>打开小红书创作平台</a>
     </div>
   </div>
 
@@ -538,6 +584,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     const currentPlatform = "__PLATFORM__";
     let currentMode = "__MODE__";
     const assetPaths = __ASSET_PATHS__;
+    const usesWebComposer = currentPlatform === "x" || currentPlatform === "xiaohongshu";
 
     function initUI() {
       const badge = document.getElementById("platformBadge");
@@ -560,10 +607,52 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         document.getElementById("descLabel").textContent = "视频描述正文";
         selectMode(currentMode);
       } else {
-        badge.className = "mode-badge";
-        badge.textContent = "X（推特）草稿";
-        initXDraft();
+        for (const id of ["authorField", "tagsField", "douyinModeField", "submitBtn"]) {
+          document.getElementById(id).hidden = true;
+        }
+        document.getElementById("coverGrid").style.display = "none";
+        if (currentPlatform === "x") {
+          badge.textContent = "X（推特）草稿";
+          initXDraft();
+        } else {
+          badge.classList.add("badge-xiaohongshu");
+          badge.textContent = "小红书图文备稿";
+          initNoteDraft();
+        }
       }
+    }
+
+    function bindDraftCopy(button, input, label) {
+      const status = document.getElementById("draftStatus");
+      button.hidden = false;
+      button.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(input.value.trim());
+          status.textContent = `已复制${label}。`;
+        } catch {
+          input.focus();
+          input.select();
+          status.textContent = `已选中${label}，请使用浏览器的复制快捷键。`;
+        }
+        status.hidden = false;
+      });
+    }
+
+    function bindComposerLink(link) {
+      const cancel = document.getElementById("cancelBtn");
+      let submitted = false;
+      link.addEventListener("click", () => {
+        if (submitted) return;
+        submitted = true;
+        cancel.disabled = true;
+        submitDecision(true).catch(() => {
+          submitted = false;
+          cancel.disabled = false;
+          const status = document.getElementById("draftStatus");
+          status.textContent = "工作台未能记录这次确认，仍可复制文案。";
+          status.hidden = false;
+        });
+      });
     }
 
     function initXDraft() {
@@ -571,42 +660,57 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       const preview = document.getElementById("xDraftPreview");
       const open = document.getElementById("openXDraft");
       const copy = document.getElementById("copyXDraft");
-      const status = document.getElementById("xDraftStatus");
-      for (const id of ["titleField", "authorField", "tagsField", "douyinModeField", "coverGrid", "fileMeta", "submitBtn"]) {
-        document.getElementById(id).hidden = true;
-      }
-      document.getElementById("coverGrid").style.display = "none";
+      document.getElementById("titleField").hidden = true;
+      document.getElementById("fileMeta").hidden = true;
       document.getElementById("descLabel").textContent = "推文正文";
       document.getElementById("xDraftHelp").hidden = false;
       preview.hidden = false;
-      copy.hidden = false;
 
       function updatePreview() {
         const text = input.value.trim();
         preview.textContent = text || "输入文案后，这里会显示预览。";
         open.hidden = !text;
         copy.disabled = !text;
-        status.hidden = true;
+        document.getElementById("draftStatus").hidden = true;
         const url = new URL("https://x.com/intent/tweet");
         url.searchParams.set("text", text);
         open.href = url.href;
       }
 
       input.addEventListener("input", updatePreview);
-      copy.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(input.value.trim());
-          status.textContent = "已复制文案。";
-        } catch {
-          input.focus();
-          input.select();
-          status.textContent = "已选中文案，请使用浏览器的复制快捷键。";
-        }
-        status.hidden = false;
-      });
-      open.addEventListener("click", () => {
-        if (!document.getElementById("cancelBtn").hidden) submitDecision(true);
-      });
+      bindDraftCopy(copy, input, "文案");
+      bindComposerLink(open);
+      updatePreview();
+    }
+
+    function initNoteDraft() {
+      const title = document.getElementById("titleInput");
+      const body = document.getElementById("descInput");
+      const copyTitle = document.getElementById("copyNoteTitle");
+      const copyBody = document.getElementById("copyNoteBody");
+      const open = document.getElementById("openNote");
+      document.getElementById("titleLabel").textContent = "笔记标题";
+      document.getElementById("descLabel").textContent = "笔记正文";
+      document.getElementById("noteHelp").hidden = false;
+      document.getElementById("notePreview").hidden = false;
+      document.getElementById("fileMeta").hidden = !assetPaths.image_paths.length;
+      open.hidden = false;
+
+      function updatePreview() {
+        const headline = title.value.trim();
+        const text = body.value.trim();
+        document.getElementById("notePreviewTitle").textContent = headline || "笔记标题";
+        document.getElementById("notePreviewBody").textContent = text || "输入正文后，这里会显示预览。";
+        copyTitle.disabled = !headline;
+        copyBody.disabled = !text;
+        document.getElementById("draftStatus").hidden = true;
+      }
+
+      title.addEventListener("input", updatePreview);
+      body.addEventListener("input", updatePreview);
+      bindDraftCopy(copyTitle, title, "标题");
+      bindDraftCopy(copyBody, body, "正文");
+      bindComposerLink(open);
       updatePreview();
     }
 
@@ -640,7 +744,8 @@ HTML_TEMPLATE = """<!DOCTYPE html>
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
       });
-      if (currentPlatform === "x" && confirmed && response.ok) {
+      if (usesWebComposer && confirmed) {
+        if (!response.ok) throw new Error("无法保存工作台确认");
         document.getElementById("cancelBtn").hidden = true;
         return;
       }
@@ -662,15 +767,16 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
 def main():
     parser = argparse.ArgumentParser(description="Medium-aware Creator Publishing Workbench")
-    parser.add_argument("--platform", choices=["douyin", "wechat", "x"], default="wechat", help="目标平台（x 使用网页草稿）")
+    parser.add_argument("--platform", choices=["douyin", "wechat", "x", "xiaohongshu"], default="wechat", help="目标平台")
     parser.add_argument("--video", default="", help="Path to video file (for Douyin)")
     parser.add_argument("--markdown", default="", help="Path to Markdown article file (for WeChat)")
     parser.add_argument("--wechat-theme", default="", help="Theme ID from the installed Sweety theme library")
     parser.add_argument("--cover-h", "--cover", dest="cover_h", default="", help="Horizontal/Headline cover path")
     parser.add_argument("--cover-v", default="", help="Vertical cover path (for Douyin)")
-    parser.add_argument("--title", default="分享：用 AI 搭建我的自动化创作发布流", help="Title")
+    parser.add_argument("--image", action="append", default=[], help="小红书图片路径，可按图片顺序重复传入")
+    parser.add_argument("--title", help="标题")
     parser.add_argument("--author", default="", help="公众号作者名")
-    parser.add_argument("--desc", default="", help="描述、摘要或 X 推文正文")
+    parser.add_argument("--desc", default="", help="描述、摘要或社交帖正文")
     parser.add_argument("--tags", default="#AI工具 #效率神器 #自媒体干货", help="Douyin hashtags")
     parser.add_argument("--mode", choices=["draft", "publish"], default="draft", help="Default mode")
     parser.add_argument("--output", default="confirmed_payload.json", help="Output JSON path")
@@ -679,12 +785,19 @@ def main():
     args = parser.parse_args()
     if args.platform == "x" and args.mode != "draft":
         parser.error("X 仅支持草稿模式")
+    if args.platform == "xiaohongshu" and args.mode != "draft":
+        parser.error("小红书仅支持网页备稿")
+    if args.image and args.platform != "xiaohongshu":
+        parser.error("--image 用于小红书图文备稿")
+    if args.title is None:
+        args.title = "" if args.platform == "xiaohongshu" else "分享：用 AI 搭建我的自动化创作发布流"
     if args.wechat_theme and args.platform != "wechat":
         parser.error("--wechat-theme is only available for the wechat platform")
     try:
         if args.wechat_theme:
             load_wechat_theme(args.wechat_theme)
         theme_picker = render_wechat_theme_picker(args.wechat_theme) if args.platform == "wechat" else ""
+        note_images = render_note_images(args.image)
     except (ValueError, OSError, KeyError) as error:
         parser.error(str(error))
 
@@ -721,12 +834,19 @@ def main():
         file_fields = (("Markdown 文章", args.markdown), ("头条封面图", args.cover_h))
     elif args.platform == "douyin":
         file_fields = (("视频文件", args.video), ("横屏封面", args.cover_h), ("竖屏封面", args.cover_v))
+    elif args.platform == "xiaohongshu":
+        asset_paths["image_paths"] = [os.path.abspath(path) for path in args.image]
+        file_fields = (
+            (f"第 {index} 张", path)
+            for index, path in enumerate(asset_paths["image_paths"], start=1)
+        )
     else:
         file_fields = ()
     values = {
         "__COVER_H_HTML__": cover_h_html,
         "__COVER_V_HTML__": cover_v_html,
         "__ARTICLE_HTML__": article_html,
+        "__NOTE_IMAGES_HTML__": note_images,
         "__WECHAT_THEME_PICKER__": theme_picker,
         "__FILE_META_HTML__": "<br/>".join(
             f"<strong>{label}：</strong>{html.escape(path or '未指定')}"

@@ -7,8 +7,9 @@
 | 微信公众号 | Markdown 文章排版、封面预览、切换模板、存草稿箱 |
 | 抖音 | 视频封面与文案预览，由 Agent 调用本机抖音 CLI 投递 |
 | X（推特） | 短帖预览、预填网页编辑器、手动存草稿 |
+| 小红书 | 图文备稿、首图和配图预览、复制文案后到官网操作 |
 
-后续计划接入小红书和哔哩哔哩。
+后续计划接入哔哩哔哩。
 
 ## 安装到 Codex
 
@@ -24,6 +25,7 @@ git clone https://github.com/cflwan/publish-desk.git ~/.codex/skills/publish-des
 - 「用发稿台把这篇 Markdown 做成公众号草稿，先让我看预览。」
 - 「用发稿台预览这个抖音视频和两张封面，等我确认再存草稿。」
 - 「用发稿台把这个 GitHub 项目写成一条推文，给我预览后存到 X 草稿箱。」
+- 「用发稿台把这篇文章改成小红书图文笔记，先看文案和配图。」
 
 ## 微信公众号
 
@@ -62,3 +64,16 @@ python3 scripts/workbench_server.py --platform x --desc "这里是推文正文�
 ```
 
 核对后点「带文案打开 X」，在 X 里点编辑窗口左上角的「× → 保存」。草稿可以在「未发送的帖子 → 草稿」找到。如果登录后文案没有自动带入，回到预览页点击「复制文案」。[X 网页草稿说明](https://help.x.com/en/using-x/how-to-post)
+
+## 小红书
+
+工作台可以编辑笔记标题和正文，按上传顺序预览首图和配图。用「复制标题」和「复制正文」，然后打开小红书创作平台，上传图片、粘贴文案，在平台上存草稿或发布。
+
+```bash
+cd ~/.codex/skills/publish-desk
+python3 scripts/workbench_server.py --platform xiaohongshu \
+  --title "笔记标题" --desc "正文和话题" \
+  --image /path/to/cover.jpg --image /path/to/detail.png
+```
+
+每张图传一个 `--image`。预览支持 JPG、PNG、WebP 和 GIF，上传时以小红书网页提示为准。[小红书创作平台](https://creator.xiaohongshu.com/)
