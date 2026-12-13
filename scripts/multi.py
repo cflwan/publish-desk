@@ -12,6 +12,7 @@ from pathlib import Path
 
 import workbench_server as desk
 
+CARDS = ["wechat", "xiaohongshu", "x", "douyin"]
 ARTICLES = ["wechat", "zhihu", "bilibili_article"]
 VIDEO = ["bilibili", "douyin", "xiaohongshu"]
 TEXT = ARTICLES + ["xiaohongshu", "x"]
@@ -43,7 +44,9 @@ def initial(args):
     video = asset(args.video, {".mp4"})
     if video and args.markdown:
         raise ValueError("请选择一份视频或一篇文章作为本次素材")
-    choices = VIDEO if video else TEXT
+    if args.cards and (video or args.markdown or args.cover_h or args.cover_v):
+        raise ValueError("图文卡片使用 --image 指定图片，--desc 指定文案")
+    choices = CARDS if args.cards else VIDEO if video else TEXT
     selected = list(dict.fromkeys(p.strip() for p in args.platforms.split(","))) if args.platforms else [choices[0]]
     if not set(selected) <= set(choices):
         raise ValueError("该素材可选平台为 " + ", ".join(choices))
@@ -51,7 +54,7 @@ def initial(args):
     body = md.read_text(encoding="utf-8-sig") if md else args.desc
     title = args.title or (md.stem if md else Path(video).stem if video else "")
     pictures = [asset(p, {".jpg", ".jpeg", ".png"}) for p in [args.cover_h, args.cover_v, *args.image]]
-    assets = dict(video=video, markdown=str(md or ""), pictures=list(dict.fromkeys(filter(None, pictures))), gallery=pictures[2:])
+    assets = dict(cards=args.cards, video=video, markdown=str(md or ""), pictures=list(dict.fromkeys(filter(None, pictures))), gallery=pictures[2:])
     plain = re.sub(r"!\[.*?\]\(.*?\)|^#+\s+|\*\*", "", body, flags=re.M).strip()
     versions = {}
     for p in choices:
@@ -67,6 +70,9 @@ def initial(args):
                            theme=args.wechat_theme if p in ARTICLES else "",
                            cover=pictures[0] or (pictures[2] if p == "xiaohongshu" and len(pictures)>2 else ""),
                            vertical=pictures[1], mode="draft")
+        if args.cards:
+            versions[p].update(images=assets["pictures"].copy(), cover="", theme="", tags=(args.tags or "") if p in ("xiaohongshu", "douyin") else "",
+                               ratio={"wechat":"3:4", "xiaohongshu":"3:4", "douyin":"3:4", "x":"original"}[p])
     if args.variants:
         overrides = json.loads(Path(args.variants).read_text(encoding="utf-8"))
         for p, fields in overrides.items():
@@ -86,7 +92,8 @@ def render(p, version, assets):
 
 
 def save(folder, assets, versions, selected, confirm, card=None):
-    choices = VIDEO if assets["video"] else TEXT
+    cards = assets.get("cards")
+    choices = CARDS if cards else VIDEO if assets["video"] else TEXT
     if not selected or not set(selected) <= set(choices) or set(versions) != set(choices):
         raise ValueError("请检查平台选择")
     tasks = []
@@ -96,12 +103,28 @@ def save(folder, assets, versions, selected, confirm, card=None):
             raise ValueError("请检查封面和投递方式")
         if confirm and ((p != "x" and not v["title"].strip()) or (not assets["video"] and not v["body"].strip())):
             raise ValueError("请补全所选平台的标题和正文")
-        if confirm and p == "wechat" and not v["cover"]:
+        if confirm and not cards and p == "wechat" and not v["cover"]:
             raise ValueError("公众号需要封面，请先添加图片")
         task = dict(platform=p, confirmed=confirm, mode=v["mode"], title=v["title"],
                     description=v["body"], tags=v["tags"], theme=v["theme"],
                     cover_horizontal_path=v["cover"] if p != "x" else "",
                     video_path=assets["video"])
+        if cards:
+            images = v["images"]
+            if not isinstance(images, list) or any(i not in assets["pictures"] for i in images):
+                raise ValueError("图片不在本次素材中")
+            if v["ratio"] not in ("original", "3:4", "1:1", "4:5"):
+                raise ValueError("请选择图片比例")
+            if confirm and not images:
+                raise ValueError("每个平台至少需要一张图片")
+            if confirm and ((p == "wechat" and len(images)>20) or (p == "x" and len(images)>4)):
+                raise ValueError("公众号贴图最多 20 张，X 最多 4 张，请调整对应版本")
+            if p == "wechat" and v["mode"] != "draft":
+                raise ValueError("公众号贴图仅支持草稿")
+            task.update(article_type="newspic" if p == "wechat" else "cards", ratio=v["ratio"],
+                        image_paths=images, author=v["author"])
+            tasks.append(task)
+            continue
         if p == "douyin":
             task["cover_vertical_path"] = v["vertical"]
         if p == "xiaohongshu" and not assets["video"]:
@@ -114,6 +137,10 @@ def save(folder, assets, versions, selected, confirm, card=None):
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = Path(tempfile.mkdtemp(prefix=datetime.now().strftime("%Y%m%d-%H%M%S-"), dir=folder))
     for task in tasks:
+        if cards and task["image_paths"]:
+            if task["ratio"] != "original":
+                task["image_paths"] = [assets["fitted"][task["ratio"]][i] for i in task["image_paths"]]
+            task["cover_horizontal_path"] = task["image_paths"][0]
         if task["platform"] == "xiaohongshu" and not assets["video"] and task["theme"]:
             png = base64.b64decode(card or "", validate=True)
             if not png.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -182,13 +209,21 @@ def run(args):
                     raise ValueError("文件过大或为空")
                 body = self.rfile.read(size)
                 route = self.path[len(key):]
-                if route == "picture":
+                if route == "picture" or route.startswith("fit/"):
+                    if route != "picture":
+                        _, ratio, index = route.split("/")
+                        if ratio not in ("3:4", "1:1", "4:5") or not index.isdigit() or int(index)>=len(assets["pictures"]):
+                            raise ValueError("无效的图片或比例")
                     ext = ".png" if body.startswith(b"\x89PNG\r\n\x1a\n") else ".jpg" if body.startswith(b"\xff\xd8\xff") else ""
                     if not ext:
                         raise ValueError("请选择 PNG 或 JPG")
                     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
                     file = directory / (secrets.token_hex(10) + ext)
                     file.write_bytes(body)
+                    if route != "picture":
+                        original = assets["pictures"][int(index)]
+                        assets.setdefault("fitted", {}).setdefault(ratio, {})[original] = str(file)
+                        return self.reply(json.dumps(str(file)).encode())
                     assets["pictures"].append(str(file))
                     return self.reply(json.dumps(assets["pictures"]).encode())
                 obj = json.loads(body)

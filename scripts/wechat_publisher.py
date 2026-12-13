@@ -98,6 +98,45 @@ def upload_inline_image(token: str, img_path: str) -> str:
     return res["url"]
 
 
+def submit_draft(token, draft_body):
+    draft_url = f"https://api.weixin.qq.com/cgi-bin/draft/add?access_token={urllib.parse.quote(token)}"
+    req = urllib.request.Request(
+        draft_url,
+        data=json.dumps(draft_body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        result = json.loads(resp.read().decode("utf-8"))
+
+    if "media_id" in result:
+        print(f"[publish-desk] 已存入公众号草稿箱，草稿 ID：{result['media_id']}")
+    else:
+        raise RuntimeError(f"WeChat draft/add failed: {result}")
+
+
+def submit_cards(payload):
+    paths = payload.get("image_paths")
+    if not isinstance(paths, list) or not 1 <= len(paths) <= 20:
+        raise ValueError("公众号贴图需要 1 到 20 张图片")
+    for name in paths:
+        path = Path(name)
+        if not path.is_file() or path.suffix.lower() not in {".jpg", ".jpeg", ".png"} or not path.stat().st_size:
+            raise ValueError(f"请检查图片：{path}")
+    title, content = payload["title"].strip(), payload["description"].strip()
+    if not title or not content:
+        raise ValueError("请填写贴图标题和文案")
+    appid, secret = load_wechat_credentials()
+    if not appid or not secret:
+        raise RuntimeError("请配置公众号 AppID 和 AppSecret")
+    token = get_access_token(appid, secret)
+    images = [{"image_media_id": upload_thumb_cover(token, name)} for name in paths]
+    submit_draft(token, {"articles": [{
+        "article_type": "newspic", "title": title, "content": content,
+        "author": payload.get("author", ""), "image_info": {"image_list": images},
+    }]})
+
+
 def main():
     parser = argparse.ArgumentParser(description="Push confirmed article to WeChat Official Account Draft Box")
     parser.add_argument("--payload", default="confirmed_payload.json", help="Confirmed payload JSON")
@@ -109,15 +148,18 @@ def main():
     with open(args.payload, "r", encoding="utf-8") as f:
         payload = json.load(f)
 
-    if not payload.get("confirmed"):
+    if payload.get("confirmed") is not True:
         print("Submission cancelled by user.")
         return
 
-    if payload.get("mode", "draft") != "draft" and "article_body" in payload:
+    if payload.get("mode", "draft") != "draft":
         raise ValueError("多平台公众号接口仅支持存草稿")
     if payload.get("platform") != "wechat":
         print("Target platform is not WeChat; skipping.")
         return
+
+    if payload.get("article_type") == "newspic":
+        return submit_cards(payload)
 
     theme_styles = load_wechat_theme(payload.get("wechat_theme") or "")
     appid, secret = load_wechat_credentials()
@@ -176,20 +218,7 @@ def main():
         ]
     }
 
-    draft_url = f"https://api.weixin.qq.com/cgi-bin/draft/add?access_token={urllib.parse.quote(token)}"
-    req = urllib.request.Request(
-        draft_url,
-        data=json.dumps(draft_body, ensure_ascii=False).encode("utf-8"),
-        headers={"Content-Type": "application/json; charset=utf-8"},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-
-    if "media_id" in result:
-        print(f"[publish-desk] 已存入公众号草稿箱，草稿 ID：{result['media_id']}")
-    else:
-        raise RuntimeError(f"WeChat draft/add failed: {result}")
+    submit_draft(token, draft_body)
 
 
 if __name__ == "__main__":

@@ -983,11 +983,12 @@ def main():
     parser.add_argument("--output", default="confirmed_payload.json", help="Output JSON path")
     parser.add_argument("--port", type=int, default=0, help="Port to bind")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    parser.add_argument("--cards", action="store_true", help="图文卡片模式，重复 --image 添加图片")
     parser.add_argument("--platforms", help="多选平台，英文逗号分隔")
     parser.add_argument("--variants", help="各平台的初始文案 JSON")
     parser.add_argument("--resume", help="恢复多平台备稿 JSON")
     args = parser.parse_args()
-    if args.platform == "multi" or args.platforms or args.resume or args.variants:
+    if args.cards or args.platform == "multi" or args.platforms or args.resume or args.variants:
         from multi import run
         try:
             return run(args)

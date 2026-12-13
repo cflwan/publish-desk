@@ -33,6 +33,12 @@ dialog{width:min(720px,94vw);max-height:85vh}dialog::backdrop{background:#162336
 article{border-top:1px solid #ecedef;margin:16px 0;padding-top:15px;overflow-wrap:anywhere}
 #notice{overflow-wrap:anywhere;color:#146d57;max-width:520px;font-size:13px}
 @media(max-width:800px){.grid{grid-template-columns:1fr}main,header>div,footer>div{padding-left:14px;padding-right:14px}.panel{padding:16px}nav{gap:6px}nav label{padding:6px 10px}footer>div{gap:6px}footer button{padding:8px}#notice{max-height:44px;overflow:auto}main{padding-bottom:165px}#paper{max-height:none}}
+#strip,.slides{display:flex;overflow-x:auto;gap:12px;padding:10px 0;scroll-snap-type:x mandatory}
+.slides img,#paper .slides img{flex:none;width:100%;max-height:none;object-fit:contain;background:white;scroll-snap-align:start;border:1px solid #edf0f2}
+.slides{max-width:315px;margin:auto}
+#strip img{display:block;width:88px;height:88px;object-fit:cover;border-radius:8px}
+#strip button{padding:2px;width:28px;margin:3px 1px;font-size:16px}
+#strip small{display:block;text-align:center}
 </style>
 <header><div><span class="logo"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10 21 3l-7 18-4-7zM10 14 21 3"/></svg></span><strong>发稿台</strong><small class="end" id="kind"></small></div></header>
 <main>
@@ -40,6 +46,9 @@ article{border-top:1px solid #ecedef;margin:16px 0;padding-top:15px;overflow-wra
 <div class="grid">
 <section class="panel">
 <div class="row"><h2 id="heading"></h2><select class="end" id="theme" aria-label="排版模板"></select></div>
+<div id="gallery" hidden>
+<div id="strip"></div><div class="row"><button class="link" id="plus">＋ 添加图片</button><small id="count"></small><button class="link end" id="restore">恢复全部原图</button></div>
+</div>
 <label class="field">标题<input id="title"></label>
 <label class="field"><span id="bodyLabel"></span><textarea id="body" spellcheck="false"></textarea></label>
 <label class="field">标签<input id="tags" placeholder="用空格分隔"></label>
@@ -63,9 +72,10 @@ article{border-top:1px solid #ecedef;margin:16px 0;padding-top:15px;overflow-wra
 <div id="list"></div><div class="row"><small id="summary"></small><button id="confirm" class="primary end">确认存草稿</button></div><div id="error" role="alert"></div></dialog>
 <script>
 const {assets,versions,selected,themes}=__INITIAL__;
-const $=id=>document.getElementById(id), movie=!!assets.video;
+const $=id=>document.getElementById(id), movie=!!assets.video,cards=!!assets.cards;
 const names={wechat:'公众号',zhihu:'知乎',bilibili_article:'B 站专栏',xiaohongshu:'小红书',x:'X',douyin:'抖音',bilibili:'B 站'};
-const article=p=>['wechat','zhihu','bilibili_article'].includes(p);
+if(cards){names.wechat='公众号贴图';names.douyin='抖音图文'}
+const article=p=>!cards&&['wechat','zhihu','bilibili_article'].includes(p);
 const video=document.querySelector('video');
 let current=selected[0], sequence=0, timer, finished=false, reviewId=0;
 const node=(tag,text,cls)=>{const n=document.createElement(tag);n.textContent=text;if(cls)n.className=cls;return n};
@@ -97,19 +107,70 @@ function edit(){
  const p=current,v=versions[p];
  $('heading').textContent=names[p]+(selected.includes(p)?'':' · 未选中');
  $('bodyLabel').textContent=movie?'简介':article(p)?'正文 · Markdown':'文案';
- $('body').rows=movie?6:12;
+ $('body').rows=movie||cards?6:12;
  $('theme').hidden=movie;
  const styles=article(p)?{'':'默认排版',...themes}:p==='x'?{'':'短帖',spaced:'分段短帖'}:{'':'原图',mint:'薄荷绿卡片',sand:'暖杏卡片'};
  $('theme').replaceChildren(...Object.entries(styles).map(([id,name])=>new Option(name,id)));
- $('more').hidden=p==='x';$('more').open=false;
+ $('more').hidden=cards||p==='x';$('more').open=false;
  for(const k of ['cover','vertical'])$(k).replaceChildren(new Option('无',''),...assets.pictures.map((path,i)=>new Option('图片 '+(i+1)+' · '+path.split('/').pop().slice(-20),path)));
  for(const k of fields){
   const el=$(k);el.value=v[k];
-  if(k!=='theme')el.parentElement.hidden=({author:p!=='wechat',digest:p!=='wechat',vertical:p!=='douyin',title:p==='x',tags:!movie&&p!=='xiaohongshu'})[k]||false;
+  if(k!=='theme')el.parentElement.hidden=({author:p!=='wechat',digest:p!=='wechat',vertical:p!=='douyin',title:p==='x',tags:!movie&&p!=='xiaohongshu'&&!(cards&&p==='douyin')})[k]||false;
   el.oninput=()=>{v[k]=el.value;notify('');refresh()};
+ }
+ if(cards){
+  $('plus').textContent='＋ 添加到全部版本';
+  $('theme').setAttribute('aria-label','图片比例');
+  $('theme').replaceChildren(...['original','3:4','1:1','4:5'].map(t=>new Option(t==='original'?'原比例':t,t)));
+  $('theme').value=v.ratio;
+  $('theme').oninput=()=>{v.ratio=$('theme').value;refresh()};
+  gallery();
  }
  $('copyTitle').hidden=p==='x';$('copy').textContent=article(p)?'复制排版':'复制文案';
  refresh();
+}
+function gallery(){
+ const v=versions[current],strip=$('strip');
+ $('gallery').hidden=false;strip.replaceChildren();
+ $('count').textContent=v.images.length+' 张 · 第一张为首图';
+ v.images.forEach((path,i)=>{
+  const cell=node('div',''),img=new Image();
+  img.src=String(assets.pictures.indexOf(path));img.alt='图片 '+(i+1);
+  cell.append(img,node('small',i?String(i+1):'首图'));
+  for(const [symbol,delta,label] of [['‹',-1,'前移'],['›',1,'后移'],['×',0,'移除']]){
+   const b=node('button',symbol);b.title=label+'第 '+(i+1)+' 张';
+   b.setAttribute('aria-label',b.title);b.disabled=i+delta<0||i+delta>=v.images.length;
+   b.onclick=()=>{
+    const [src]=v.images.splice(i,1);if(delta)v.images.splice(i+delta,0,src);
+    gallery();refresh();notify('');
+   };
+   cell.append(b);
+  }
+  strip.append(cell);
+ });
+}
+$('restore').onclick=()=>{versions[current].images=assets.pictures.slice();gallery();refresh()};
+$('plus').onclick=()=>$('upload').click();
+$('upload').multiple=cards;
+async function fitImages(){
+ assets.fitted??={};
+ for(const p of selected){
+  const {ratio,images}=versions[p];
+  if(ratio==='original')continue;
+  const cache=assets.fitted[ratio]??={};
+  for(const path of images){
+   if(cache[path])continue;
+   const index=assets.pictures.indexOf(path),img=new Image();img.src=String(index);await img.decode();
+   const canvas=document.createElement('canvas');canvas.width=1080;canvas.height={'3:4':1440,'1:1':1080,'4:5':1350}[ratio];
+   const ctx=canvas.getContext('2d'),scale=Math.min(canvas.width/img.naturalWidth,canvas.height/img.naturalHeight);
+   const w=img.naturalWidth*scale,h=img.naturalHeight*scale;
+   ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
+   ctx.drawImage(img,(canvas.width-w)/2,(canvas.height-h)/2,w,h);
+   const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.95));
+   if(!blob)throw Error('图片转换失败');
+   cache[path]=await request('fit/'+ratio+'/'+index,blob);
+  }
+ }
 }
 function card(v){
  const c=document.createElement('canvas');c.width=900;c.height=1200;
@@ -122,9 +183,26 @@ function card(v){
 }
 async function view(p,v){
  const root=node('div','');
- const pictures=p==='xiaohongshu'&&!movie?[...new Set([v.cover,...assets.gallery])]:[p==='x'?'':v.cover,p==='douyin'?v.vertical:''];
+ const slides=node('div','','slides');
+ if(cards){
+  const controls=node('div','','row'),n=v.images.length;
+  const counter=node('small',n?'1 / '+n:'请添加图片');
+  const prev=node('button','上一张','link'),next=node('button','下一张','link');
+  prev.disabled=true;
+  slides.onscroll=()=>{
+   const i=Math.round(slides.scrollLeft/(slides.clientWidth+12));
+   counter.textContent=(i+1)+' / '+n;prev.disabled=i===0;next.disabled=i===n-1;
+  };
+  prev.onclick=()=>slides.scrollBy({left:-slides.clientWidth-12,behavior:'smooth'});
+  next.onclick=()=>slides.scrollBy({left:slides.clientWidth+12,behavior:'smooth'});
+  controls.style.justifyContent='center';controls.append(prev,counter,next);
+  root.append(slides,n>1?controls:counter);
+ }
+ const pictures=cards?v.images:p==='xiaohongshu'&&!movie?[...new Set([v.cover,...assets.gallery])]:[p==='x'?'':v.cover,p==='douyin'?v.vertical:''];
  for(const path of pictures){
-  if(path){const image=new Image();image.src=String(assets.pictures.indexOf(path));image.alt='封面';root.append(image)}
+  if(path){const image=new Image();image.src=String(assets.pictures.indexOf(path));image.alt='图片 '+(slides.childElementCount+1);
+   if(cards&&v.ratio!=='original')image.style.aspectRatio=v.ratio.replace(':','/');
+   (cards?slides:root).append(image)}
  }
  if(!movie&&p==='xiaohongshu'&&v.theme){
   const c=card(v),download=node('button','下载卡片','link');
@@ -134,7 +212,7 @@ async function view(p,v){
  if(article(p)){
   const div=node('div','');div.innerHTML=await request('render',{p,v});root.append(div);
  }else root.append(node('div',v.body,'plain'));
- if(v.tags&&(movie||p==='xiaohongshu'))root.append(node('p',v.tags,'muted'));
+ if(v.tags&&(movie||p==='xiaohongshu'||cards&&p==='douyin'))root.append(node('p',v.tags,'muted'));
  return root;
 }
 function refresh(){
@@ -142,13 +220,25 @@ function refresh(){
  timer=setTimeout(async()=>{try{const content=await view(p,v);if(id===sequence)$('preview').replaceChildren(content)}catch(e){notify(e.message)}},120);
 }
 $('theme').addEventListener('change',()=>{
- if(current==='x'){
+ if(!cards&&current==='x'){
   const v=versions.x;v.body=v.body.replace(/\n+/g,v.theme?'\n\n':'\n');$('body').value=v.body;refresh();
  }
 });
 $('add').onclick=()=>$('upload').click();
 $('upload').onchange=async e=>{
  const v=versions[current],file=e.target.files[0];if(!file)return;
+ if(cards){
+  const files=Array.from(e.target.files);
+  try{
+   for(const f of files){
+    assets.pictures=await request('picture',f);
+    for(const version of Object.values(versions))version.images.push(assets.pictures.at(-1));
+   }
+   notify('新图片已添加到所有版本');
+  }catch(err){notify(err.message)}
+  finally{gallery();refresh();e.target.value=''}
+  return;
+ }
  try{assets.pictures=await request('picture',file);v.cover=assets.pictures.at(-1);edit();$('more').open=true}catch(e){notify(e.message)}
  e.target.value='';
 };
@@ -175,11 +265,11 @@ $('review').onclick=async()=>{
  try{
   for(const p of selected){
    const v=versions[p],item=node('article',''),row=node('div','','row'),mode=node('select','','end');
-   mode.add(new Option('存草稿','draft'));mode.add(new Option('公开发布','publish'));mode.value=v.mode;
+   mode.add(new Option('存草稿','draft'));if(!cards||p!=='wechat')mode.add(new Option('公开发布','publish'));mode.value=v.mode;
    mode.onchange=()=>{v.mode=mode.value;summary()};
    row.append(node('h2',names[p]),mode);item.append(row);
    if(movie){const clip=video.cloneNode();clip.removeAttribute('hidden');item.append(clip)}
-   if(p==='wechat')item.append(node('small',[v.author,v.digest].filter(Boolean).join(' · ')));
+   if(!cards&&p==='wechat')item.append(node('small',[v.author,v.digest].filter(Boolean).join(' · ')));
    item.append(await view(p,v));if(id!==reviewId)return;$('list').append(item);
   }
   summary();$('confirm').disabled=false;
@@ -188,8 +278,17 @@ $('review').onclick=async()=>{
 async function submit(confirm){
  const button=$(confirm?'confirm':'save');button.disabled=true;
  try{
+  if(cards){
+   if(confirm){
+    for(const p of selected){
+     const n=versions[p].images.length;
+     if(!n||p==='x'&&n>4||p==='wechat'&&n>20)throw Error(names[p]+'请调整图片数量'+(p==='x'?'（1–4 张）':p==='wechat'?'（1–20 张）':''));
+    }
+   }
+   await fitImages();
+  }
   const note=versions.xiaohongshu;
-  const png=!movie&&selected.includes('xiaohongshu')&&note.theme?card(note).toDataURL().split(',')[1]:null;
+  const png=!cards&&!movie&&selected.includes('xiaohongshu')&&note.theme?card(note).toDataURL().split(',')[1]:null;
   const path=await request(confirm?'confirm':'save',{versions,selected,card:png});
   if(confirm){
    finished=true;$('dialog').close();document.querySelector('main').inert=true;$('save').disabled=$('review').disabled=true;
@@ -199,7 +298,7 @@ async function submit(confirm){
  finally{if(!finished)button.disabled=false}
 }
 $('save').onclick=()=>submit(false);$('confirm').onclick=()=>submit(true);
-$('kind').textContent=movie?'视频分发':'图文分发';
+$('kind').textContent=cards?'图文卡片':movie?'视频分发':'文章分发';
 if(movie){video.hidden=false;video.src='video'}
 edit();
 </script></html>
