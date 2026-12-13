@@ -11,6 +11,21 @@
 | 哔哩哔哩 | 播放视频、预览封面、编辑文案后打开官方投稿页 |
 | 知乎 | Markdown 文章备稿、可编辑排版预览、打开知乎写文章 |
 
+## 一次创作，多选平台
+
+勾选平台，点平台名切换版本。左边编辑，右边预览，窄屏上下排列。点「全部预览」逐个核对，默认存草稿，可单独改为公开发布。
+
+```bash
+python3 scripts/workbench_server.py --platforms wechat,zhihu --markdown 文章.md --title "文章标题" --cover-h 封面.jpg
+python3 scripts/workbench_server.py --platforms bilibili,douyin --video 成片.mp4 --title "视频标题"
+```
+
+- 图文可选公众号、知乎、B 站专栏、小红书和 X。前三者共用本机 sweety-markdown-to-html 主题库，未安装时使用默认排版。粘贴到第三方编辑器后部分样式可能变化。小红书可生成 3:4 标题卡片，X 支持短帖和分段短帖。
+- 视频可选 B 站、抖音和小红书，分别调整封面、标题、简介和标签。可通过 `--variants` 载入助手改写的各平台文案，格式见 SKILL.md。
+- 「存本地草稿」写入 `~/.publish-desk/batches/`。用 `python3 scripts/workbench_server.py --resume 路径/batch.json` 恢复。原视频、原图和正文配图需留在原位置。
+- **确认后生成分平台任务，由助手执行。** 单独运行预览服务不会自动上传。平台是否支持草稿、发布和排版以账号实际能力为准。
+- 助手核对回执后登记结果。用 `python3 scripts/records.py 路径/batch.json` 查看记录，加 `--retry zhihu` 重新核对失败的知乎版本。
+
 ## 安装到 Codex
 
 需要 Python 3.9 或更新版本。安装后重新打开 Codex，让它识别 `publish-desk`。

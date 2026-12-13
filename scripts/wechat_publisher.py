@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
+from pathlib import Path
 from workbench_server import load_wechat_theme, simple_md_to_wechat_html
 
 
@@ -112,6 +113,8 @@ def main():
         print("Submission cancelled by user.")
         return
 
+    if payload.get("mode", "draft") != "draft" and "article_body" in payload:
+        raise ValueError("多平台公众号接口仅支持存草稿")
     if payload.get("platform") != "wechat":
         print("Target platform is not WeChat; skipping.")
         return
@@ -132,7 +135,10 @@ def main():
     md_path = payload.get("markdown_path", "")
     md_text = payload.get("description", "")
     base_dir = "."
-    if md_path and os.path.exists(md_path):
+    if "article_body" in payload:
+        md_text = payload["article_body"]
+        base_dir = os.path.dirname(os.path.abspath(md_path)) if md_path else "."
+    elif md_path and os.path.exists(md_path):
         base_dir = os.path.dirname(os.path.abspath(md_path))
         with open(md_path, "r", encoding="utf-8") as f:
             md_text = f.read()
@@ -142,6 +148,10 @@ def main():
         if src.startswith(("http://", "https://")):
             return match.group(0)
         local_img = os.path.join(base_dir, src)
+        if "article_body" in payload:
+            image = Path(local_img).resolve()
+            if not md_path or not image.is_relative_to(Path(base_dir).resolve()) or image.suffix.lower() not in {".jpg", ".jpeg", ".png", ".gif", ".webp"} or not image.is_file():
+                raise ValueError("请检查文章目录内的配图：" + src)
         if os.path.exists(local_img):
             cdn_url = upload_inline_image(token, local_img)
             return f"![{alt}]({cdn_url})"

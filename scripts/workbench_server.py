@@ -25,6 +25,8 @@ from pathlib import Path
 
 
 WECHAT_THEME_DIR = Path(__file__).resolve().parents[2] / "sweety-markdown-to-html" / "themes"
+if not WECHAT_THEME_DIR.is_dir():
+    WECHAT_THEME_DIR = Path.home() / ".codex/skills/sweety-markdown-to-html/themes"
 
 
 def video_byte_range(header: str, size: int) -> tuple:
@@ -204,7 +206,7 @@ def render_wechat_theme_picker(selected_theme: str) -> str:
 
 def simple_md_to_wechat_html(
     md_text: str, base_dir: str = ".", inline_preview: bool = True, *, theme_styles=None,
-    keep_links=False, restrict_local_images=False,
+    keep_links=False, restrict_local_images=False, image_hint="需在知乎上传",
 ) -> str:
     lines = md_text.splitlines()
     out = []
@@ -232,7 +234,7 @@ def simple_md_to_wechat_html(
                         or mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"}
                         or not image_path.is_file()
                     ):
-                        return f'<span>{html.escape(alt or src)}（需在知乎上传）</span>'
+                        return f'<span>{html.escape(alt or src)}（{html.escape(image_hint)}）</span>'
                 uri = encode_image_to_data_uri(abs_p)
                 if uri:
                     src = uri
@@ -966,7 +968,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 
 def main():
     parser = argparse.ArgumentParser(description="Medium-aware Creator Publishing Workbench")
-    parser.add_argument("--platform", choices=["douyin", "wechat", "x", "xiaohongshu", "bilibili", "zhihu"], default="wechat", help="目标平台")
+    parser.add_argument("--platform", choices=["multi", "douyin", "wechat", "x", "xiaohongshu", "bilibili", "zhihu"], default="wechat", help="目标平台")
     parser.add_argument("--video", default="", help="视频路径（抖音或哔哩哔哩）")
     parser.add_argument("--markdown", default="", help="Markdown 文章路径（微信或知乎）")
     parser.add_argument("--wechat-theme", default="", help="Theme ID from the installed Sweety theme library")
@@ -981,7 +983,16 @@ def main():
     parser.add_argument("--output", default="confirmed_payload.json", help="Output JSON path")
     parser.add_argument("--port", type=int, default=0, help="Port to bind")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    parser.add_argument("--platforms", help="多选平台，英文逗号分隔")
+    parser.add_argument("--variants", help="各平台的初始文案 JSON")
+    parser.add_argument("--resume", help="恢复多平台备稿 JSON")
     args = parser.parse_args()
+    if args.platform == "multi" or args.platforms or args.resume or args.variants:
+        from multi import run
+        try:
+            return run(args)
+        except (ValueError, OSError, KeyError) as error:
+            parser.error(str(error))
     if args.platform == "x" and args.mode != "draft":
         parser.error("X 仅支持草稿模式")
     if args.platform == "xiaohongshu" and args.mode != "draft":
